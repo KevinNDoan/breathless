@@ -72,7 +72,7 @@
         NSMutableDictionary *book=[s[@"book"] mutableCopy];
         if (layout) {
             NSDictionary *here=self.book.workspaceState;
-            for (NSString *key in @[@"part",@"caret",@"length",@"scrollX",@"scrollY",@"treeState",@"cardState",@"outlineState",@"assetPosition",@"references"])
+            for (NSString *key in @[@"part",@"caret",@"length",@"scrollX",@"scrollY",@"treeState",@"cardState",@"outlineState",@"assetPosition",@"references",@"scenePlaces",@"binderScope"])
                 book[key]=here[key];
         }
         [self.book restoreWorkspace:book];

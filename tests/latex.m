@@ -40,6 +40,7 @@ static BOOL nearOrigin(NSScrollView *scroll,NSPoint p) {
     return fabs(origin.x-p.x)<=1 && fabs(origin.y-p.y)<=1;
 }
 #import "textabs.inc"
+#import "texsyntax.inc"
 static void checkPreviewRebuild(BLTeXEditor *e, NSWindow *window) {
     BLTeXCompiler *original = e.compiler;
     BLDelayedCompiler *delayed = [BLDelayedCompiler new];
@@ -625,6 +626,7 @@ int main(int argc, char **argv) {
         checkSourceTools(editor);
         checkStructuralCommands(editor);
         checkTypingAssistance(editor,window);
+        checkSyntaxAndLint(editor);
         checkFileTabs(editor,window);
         if ([NSProcessInfo.processInfo.environment[@"BREATHLESS_TEST_COMPILE"] boolValue]) {
             // PDFKit may require access to macOS image analysis services.

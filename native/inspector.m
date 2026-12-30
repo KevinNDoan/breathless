@@ -269,6 +269,21 @@ static NSScrollView *scroller(NSView *content) {
 }
 
 - (NSInteger)activePage { return self.page; }
+- (void)revealText:(NSString *)key range:(NSRange)range {
+    NSTextView *text=(NSTextView *)self.areas[key].documentView;
+    if (!text || ![@[@"notes",@"synopsis",@"footnotes"] containsObject:key]) return;
+    if ([key isEqual:@"notes"] && self.foldedNotes) [self fold:self.notes];
+    if ([key isEqual:@"synopsis"] && self.foldedSynopsis) [self fold:self.synopsis];
+    [self showPage:[key isEqual:@"footnotes"] ? 3 : 0];
+    self.needsLayout=YES;
+    [self layoutSubtreeIfNeeded];
+    [self.window makeFirstResponder:text];
+    if (NSMaxRange(range)<=text.string.length) {
+        text.selectedRange=range;
+        [text scrollRangeToVisible:range];
+        if (range.length) [text showFindIndicatorForRange:range];
+    }
+}
 - (void)showPage:(NSInteger)page {
     if (page>=0 && page<(NSInteger)self.tabs.count && !self.tabs[page].hidden) [self changeTab:self.tabs[page]];
 }

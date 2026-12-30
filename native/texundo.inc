@@ -54,6 +54,7 @@
             record[@"selection"]=self.selections[path];
             record[@"offset"]=self.sourceOffsets[path];
             record[@"encoding"]=self.settingsData[@"encodings"][path];
+            if ([self.settingsData[@"unchecked"] containsObject:path]) record[@"unchecked"]=@YES;
             if (record.count) state[path]=record;
         }
         prior[@"files"]=state;
@@ -83,6 +84,11 @@
             self.selections[path]=record[@"selection"];
             self.sourceOffsets[path]=record[@"offset"];
             if (record[@"encoding"]) self.settingsData[@"encodings"][path]=record[@"encoding"];
+            if (record[@"unchecked"]) {
+                NSMutableArray *files=self.settingsData[@"unchecked"] ?: [NSMutableArray array];
+                if (![files containsObject:path]) [files addObject:path];
+                self.settingsData[@"unchecked"]=files;
+            }
         }
     }
     if (adding && saved[@"anchors"]) [self.reviewPanel restoreRemovedFileAnchors:saved[@"anchors"]];

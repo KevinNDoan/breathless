@@ -417,6 +417,7 @@ static void checkAnnotationJumps(BLManuscriptEditor *book) {
 }
 
 #import "storytools.inc"
+#import "manuscriptnavigation.inc"
 int main(int argc, char **argv) {
     @autoreleasepool {
         check(argc==2 && [NSProcessInfo.processInfo.environment[@"BREATHLESS_DATA_DIR"] isEqual:@(argv[1])],
@@ -440,6 +441,7 @@ int main(int argc, char **argv) {
         checkBackupSchema();
         checkAuthoring(book,window);
         checkAnnotationJumps(book);
+        checkProjectNavigation(book,window);
         checkRecovery(book);
         BLPart *original=book.part;
         BLPart *old=[BLPart named:@"Earlier draft" folder:NO];

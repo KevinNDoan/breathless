@@ -40,6 +40,11 @@ static NSArray *validatedTimings(id raw) {
     if ([s[@"delay"] isKindOfClass:NSNumber.class] && [s[@"delay"] doubleValue]>=.2 && [s[@"delay"] doubleValue]<=60) self.settingsData[@"delay"]=s[@"delay"];
     if ([s[@"indent"] isKindOfClass:NSNumber.class] && [s[@"indent"] unsignedIntegerValue]<=8) self.settingsData[@"indent"]=s[@"indent"];
     if ([s[@"dictionary"] isKindOfClass:NSString.class]) self.settingsData[@"dictionary"]=s[@"dictionary"];
+    if ([s[@"unchecked"] isKindOfClass:NSArray.class]) {
+        NSMutableOrderedSet *paths=[NSMutableOrderedSet orderedSet];
+        for (id path in s[@"unchecked"]) if ([path isKindOfClass:NSString.class] && self.files[path] && isMain(path)) [paths addObject:path];
+        if (paths.count) self.settingsData[@"unchecked"]=[paths.array mutableCopy];
+    }
     for (NSString *key in @[@"profiles",@"snippets"]) {
         if (![s[key] isKindOfClass:NSDictionary.class]) continue;
         NSMutableDictionary *valid=[NSMutableDictionary dictionary];

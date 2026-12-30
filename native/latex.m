@@ -372,6 +372,12 @@ static NSUInteger lineNumber(NSString *text, NSUInteger index) {
     return line;
 }
 
+static BOOL texVerbatimEnvironment(NSString *name);
+#import "texsyntax.inc"
+
+static const CGFloat BLTeXGutterWidth=55;
+static const CGFloat BLTeXDiagnosticColumn=44;
+
 // Reveal content without moving the editing surface or changing hit tests.
 static void reveal(NSView *view) {
     if (!view.window.visible || view.hidden || !BLMotionEnabled()) return;
@@ -595,6 +601,13 @@ static NSUInteger previewPage(PDFView *view) {
 - (NSMenu *)sectionCommands:(NSUInteger)index;
 @property (strong) NSString *buildStats,*partial,*editingSnippet;
 @property (strong) NSArray *buildWarnings;
+@property (nonatomic,strong) NSOperationQueue *syntaxQueue;
+@property (nonatomic,strong) BLTeXSyntax *syntax;
+@property (nonatomic,copy) NSString *syntaxPath,*syntaxText;
+@property (nonatomic,copy) NSArray<NSDictionary *> *sourceIssues;
+@property (nonatomic,copy) NSDictionary<NSNumber *,NSArray<NSDictionary *> *> *gutterIssues;
+@property (nonatomic,strong) BLTeXButton *sourceIssueButton;
+@property NSUInteger syntaxTicket,warningRevision;
 @property (strong) NSWindow *detached,*comparison;
 @property (strong) PDFView *external,*oldOutput;
 @property (strong) BLTeXPageStrip *thumbs;
@@ -652,6 +665,9 @@ static NSUInteger previewPage(PDFView *view) {
 - (void)refreshSourceTabs;
 - (void)restoreOpenTabs:(NSArray *)paths;
 - (BOOL)canCloseTab:(NSString *)path;
+- (void)refreshSyntax;
+- (void)refreshSourceIssues;
+- (BOOL)showIssuesAtLineStart:(NSUInteger)start point:(NSPoint)point;
 @end
 
 
@@ -706,12 +722,12 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
     if (event.modifierFlags & NSEventModifierFlagControl) { [self rightMouseDown:event]; return; }
     if (self == self.project.source) {
         NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-        if (p.x>=43 && (event.modifierFlags & NSEventModifierFlagCommand)) {
+        if (p.x>=BLTeXGutterWidth && (event.modifierFlags & NSEventModifierFlagCommand)) {
             self.selectedRange = NSMakeRange(MIN(self.string.length,[self characterIndexForInsertionAtPoint:p]),0);
             [self.project goToDefinition:nil];
             return;
         }
-        if (p.x>=43 && event.clickCount==2 && !(event.modifierFlags & (NSEventModifierFlagOption|NSEventModifierFlagShift))) {
+        if (p.x>=BLTeXGutterWidth && event.clickCount==2 && !(event.modifierFlags & (NSEventModifierFlagOption|NSEventModifierFlagShift))) {
             NSUInteger offset=MIN(self.string.length,[self characterIndexForInsertionAtPoint:p]);
             [self.window makeFirstResponder:self];
             self.selectedRange=[self selectionRangeForProposedRange:NSMakeRange(offset,0) granularity:NSSelectByWord];
@@ -723,7 +739,11 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
             NSUInteger start=[self.string lineRangeForRange:NSMakeRange(i,0)].location;
             if (self.project.regions[@(start)]) { [self.project toggleRegion:start]; return; }
         }
-        if (p.x < 43) {
+        if (p.x>=BLTeXDiagnosticColumn && p.x<BLTeXGutterWidth) {
+            NSUInteger i=MIN(self.string.length,[self characterIndexForInsertionAtPoint:NSMakePoint(self.textContainerOrigin.x+1,p.y)]);
+            if ([self.project showIssuesAtLineStart:[self.string lineRangeForRange:NSMakeRange(i,0)].location point:p]) return;
+        }
+        if (p.x < BLTeXGutterWidth) {
             [self.window makeFirstResponder:self];
             NSUInteger i = MIN(self.string.length,[self characterIndexForInsertionAtPoint:p]);
             self.selectedRange = [self.string lineRangeForRange:NSMakeRange(i,0)];
@@ -825,7 +845,7 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
     if (self != self.project.source || !self.project.loaded) return;
     NSRect area = NSIntersectionRect(self.bounds,dirty);
     [BLRGB(0xF5F7F9) setFill];
-    NSRectFill(NSIntersectionRect(area,NSMakeRect(0,0,43,NSHeight(self.bounds))));
+    NSRectFill(NSIntersectionRect(area,NSMakeRect(0,0,BLTeXGutterWidth,NSHeight(self.bounds))));
     NSLayoutManager *lm = self.layoutManager;
     NSPoint origin = self.textContainerOrigin;
     NSRect visible = NSOffsetRect(area,-origin.x,-origin.y);
@@ -849,19 +869,29 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
         BOOL error = number == errorLine;
         if (error || (here && self.window.firstResponder == self && !self.selectedRange.length)) {
             [BLRGB(error ? 0xFFF2F0 : 0xF0F7F5) setFill];
-            NSRectFill(NSIntersectionRect(area,NSMakeRect(43,NSMinY(row),NSWidth(self.bounds)-43,NSHeight(row))));
+            NSRectFill(NSIntersectionRect(area,NSMakeRect(BLTeXGutterWidth,NSMinY(row),NSWidth(self.bounds)-BLTeXGutterWidth,NSHeight(row))));
         }
-        if (error) {
-            [BLRGB(0xBA3C35) setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(4,round(NSMidY(row))-2.5,5,5)] fill];
+        NSArray *diagnostics=self.project.gutterIssues[@(start)];
+        if (diagnostics.count) {
+            BOOL failed=[diagnostics.firstObject[@"error"] boolValue];
+            [BLRGB(failed ? 0xB63731 : 0x97630E) setFill];
+            NSRect mark=NSMakeRect(BLTeXDiagnosticColumn+2,round(NSMidY(row))-3,6,6);
+            if (failed) [[NSBezierPath bezierPathWithOvalInRect:mark] fill];
+            else {
+                NSBezierPath *triangle=[NSBezierPath bezierPath];
+                [triangle moveToPoint:NSMakePoint(NSMidX(mark),NSMinY(mark))];
+                [triangle lineToPoint:NSMakePoint(NSMaxX(mark),NSMaxY(mark))];
+                [triangle lineToPoint:NSMakePoint(NSMinX(mark),NSMaxY(mark))];
+                [triangle closePath]; [triangle fill];
+            }
         }
-        if (!error && self.project.regions[@(start)]) {
+        if (self.project.regions[@(start)]) {
             NSString *sign=[self.project.closedRegions containsIndex:start] ? @"▸" : @"▾";
             [sign drawAtPoint:NSMakePoint(3,NSMinY(row)+1) withAttributes:@{NSFontAttributeName:font, NSForegroundColorAttributeName:green()}];
         }
         NSString *value = @(number).stringValue;
         NSDictionary *attrs = @{NSFontAttributeName:font,NSForegroundColorAttributeName:error ? BLRGB(0xBA3C35) : here ? green() : BLRGB(0x8493A1)};
-        [value drawAtPoint:NSMakePoint(34-[value sizeWithAttributes:attrs].width,NSMinY(row)+2) withAttributes:attrs];
+        [value drawAtPoint:NSMakePoint(BLTeXDiagnosticColumn-3-[value sizeWithAttributes:attrs].width,NSMinY(row)+2) withAttributes:attrs];
         if (start == self.string.length) break;
         start = NSMaxRange([self.string lineRangeForRange:NSMakeRange(start,0)]);
         if (start == self.string.length && ![NSCharacterSet.newlineCharacterSet characterIsMember:[self.string characterAtIndex:start-1]]) break;
@@ -1006,6 +1036,7 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
 @end
 
 @implementation BLTeXEditor
+#import "texinlinechecks.inc"
 #import "textabs.inc"
 #import "texedit.inc"
 #import "textoolbar.inc"
@@ -1136,7 +1167,7 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
     style.defaultTabInterval = 32;
     style.tabStops = @[];
     text.defaultParagraphStyle = style;
-    text.textContainerInset = NSMakeSize(editable ? 34 : 13,14);
+    text.textContainerInset = NSMakeSize(editable ? BLTeXGutterWidth-9 : 13,14);
     [text setAccessibilityLabel:editable ? @"LaTeX source" : @"Compiler log"];
     return text;
 }
@@ -1152,6 +1183,8 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
     self.source = [self editor:YES];
     self.sourceScroll = [self scrollWithView:self.source];
     [self makeSourceTabs];
+    self.sourceIssueButton=[self button:@"Source diagnostics" image:@"exclamationmark.triangle" action:@selector(showSourceIssues:)];
+    self.sourceIssueButton.hidden=YES;
     self.source.delegate = self;
     self.source.layoutManager.delegate=self;
     self.log = [self editor:NO];
@@ -1417,11 +1450,14 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
     self.filename.frame = NSMakeRect(left+43,6,MAX(0,MIN(260,right-left-47)),30);
     self.position.hidden = !editor || self.hideProgress;
     self.position.toolTip = self.root;
-    self.sourceCount.hidden = self.hideProgress || !editor || !isSource(self.active) || x-left < 245;
-    CGFloat countWidth = self.sourceCount.hidden ? 0 : MIN(x-left-116,MAX(76,ceil([self.sourceCount.title
+    self.sourceIssueButton.hidden=!editor || !self.sourceIssues.count;
+    CGFloat issueWidth=self.sourceIssueButton.hidden ? 0 : 32;
+    self.sourceIssueButton.frame=NSMakeRect(x-37,h-28,29,24);
+    self.sourceCount.hidden = self.hideProgress || !editor || !isSource(self.active) || x-left-issueWidth < 245;
+    CGFloat countWidth = self.sourceCount.hidden ? 0 : MIN(x-left-116-issueWidth,MAX(76,ceil([self.sourceCount.title
         sizeWithAttributes:@{NSFontAttributeName:self.sourceCount.font}].width)+19));
-    self.sourceCount.frame = NSMakeRect(x-countWidth-10,h-28,countWidth,24);
-    self.position.frame = NSMakeRect(left+12,h-24,MAX(1,x-left-28-countWidth),18);
+    self.sourceCount.frame = NSMakeRect(x-countWidth-10-issueWidth,h-28,countWidth,24);
+    self.position.frame = NSMakeRect(left+12,h-24,MAX(1,x-left-28-countWidth-issueWidth),18);
     self.status.hidden = !preview;
     BOOL pdfControls = preview && !self.showLogs && self.renderedPDF;
     CGFloat percentageWidth = ceil(60*MAX(1,BLInterfaceScale()));
@@ -1515,6 +1551,7 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
     item(menu,@"Smart indentation",@"increase.indent",self,@selector(toggleIndentation:)).state =
         ![NSUserDefaults.standardUserDefaults boolForKey:@"TeXPlainReturn"];
     [self addTypingOptions:menu];
+    [self addSourceCheckItems:menu];
     item(menu,@"Logs and errors",@"doc.text.magnifyingglass",self,@selector(toggleLog:));
     item(menu,@"Compiler settings",@"gearshape",self,@selector(compilerAction:));
     item(menu,@"Export PDF…",@"arrow.down.doc",self,@selector(exportPDF:)).enabled = !self.brokenProject && !self.readOnly && self.root!=nil;
@@ -1577,6 +1614,11 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
     [self.completionIndex removeAllObjects];
     [self stop];
     self.loaded = NO;
+    self.syntaxPath=self.syntaxText=nil;
+    self.syntax=nil;
+    self.syntaxTicket++;
+    [self.syntaxQueue cancelAllOperations];
+    self.warningRevision=0;
     self.discussionJSON = nil;
     self.fileUndo = [NSMutableDictionary dictionary];
     self.back = [NSMutableArray array];
@@ -1609,6 +1651,7 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
     self.pdf.autoScales = YES;
     self.log.string = @"";
     self.issues = @[];
+    [self refreshSourceIssues];
     self.revision = 1;
     self.renderedRevision = 0;
     self.pdfNeedle = nil;
@@ -1734,6 +1777,11 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
 - (void)navigateBack:(id)sender { (void)sender; [self navigate:YES]; }
 - (void)navigateForward:(id)sender { (void)sender; [self navigate:NO]; }
 - (void)retirePath:(NSString *)old replacingWith:(NSString *)path {
+    NSMutableArray *unchecked=self.settingsData[@"unchecked"];
+    if ([unchecked containsObject:old]) {
+        [unchecked removeObject:old];
+        if (isMain(path)) [unchecked addObject:path];
+    }
     NSUInteger tab=[self.openTabs indexOfObject:old];
     if (tab!=NSNotFound) {
         if (path) self.openTabs[tab]=path;
@@ -1794,7 +1842,7 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
     self.finding = self.replacing = NO;
     self.asset.image = isSource(name) ? nil : [[NSImage alloc] initWithData:data];
     self.source.editable = !self.readOnly && !self.brokenProject && isSource(name);
-    self.source.textContainerInset = NSMakeSize(34,14);
+    self.source.textContainerInset = NSMakeSize(BLTeXGutterWidth-9,14);
     NSData *prefix = nil;
     NSStringEncoding encoding = NSUTF8StringEncoding;
     NSString *source = isSource(name) ? decodeSource(data,&encoding,&prefix) : [NSString stringWithFormat:@"%@\n\n%@\n\nThis file is included when the project compiles.",
@@ -1939,6 +1987,7 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
     self.revision++;
     if (self.liveSearch) [self scheduleProjectSearch]; else [self cancelProjectSearch];
     self.issues = @[];
+    [self refreshSourceIssues];
     self.source.needsDisplay = YES;
     self.status.textColor = slate();
     self.status.stringValue = self.renderedPDF ? @"Preview out of date" : @"Ready to compile";
@@ -2240,42 +2289,10 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
 #pragma mark - Source editing
 
 - (void)refreshSource {
-    NSString *text = self.source.string;
-    NSRange all = NSMakeRange(0,text.length);
-    NSLayoutManager *layout = self.source.layoutManager;
-    [layout removeTemporaryAttribute:NSForegroundColorAttributeName forCharacterRange:all];
-    if (isSource(self.active)) {
-        static NSArray *tokens;
-        if (!tokens) tokens = @[
-            @[pattern(@"\\\\[A-Za-z@]+\\*?|\\\\."),BLRGB(0x1B61BA)],
-            @[pattern(@"\\{[^{}\\r\\n]*\\}"),BLRGB(0x764697)],
-            @[pattern(@"(?<!\\\\)\\$[^$\\r\\n]+\\$"),BLRGB(0xA85519)],
-            @[pattern(@"(?<!\\\\)%[^\\r\\n]*"),BLRGB(0x388454)]
-        ];
-        for (NSArray *token in tokens) {
-            [token[0] enumerateMatchesInString:text options:0 range:all usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
-                (void)flags; (void)stop;
-                [layout addTemporaryAttribute:NSForegroundColorAttributeName value:token[1] forCharacterRange:match.range];
-            }];
-        }
-    }
+    [self refreshSyntax];
     [self updateRegions];
     if (self.gridPreview.visible) self.gridText.string=self.alignedMatrix ?: @"Place the caret in a table or matrix.";
-    if (!self.liveSearch) {
-        NSMutableArray *rows = [NSMutableArray array];
-        NSRegularExpression *sections = pattern(@"^\\s*\\\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph|title)\\*?(?:\\[[^\\]]*\\])?\\{([^{}]+)\\}");
-        [sections enumerateMatchesInString:text options:0 range:all usingBlock:^(NSTextCheckingResult *m, NSMatchingFlags flags, BOOL *stop) {
-            (void)flags; (void)stop;
-            NSString *command = [text substringWithRange:[m rangeAtIndex:1]];
-            NSInteger depth = [command isEqual:@"subsection"] ? 1 : [command isEqual:@"subsubsection"] ? 2 : 0;
-            [rows addObject:@{@"title":[text substringWithRange:[m rangeAtIndex:2]],@"range":[NSValue valueWithRange:[m rangeAtIndex:2]],@"depth":@(depth)}];
-        }];
-        self.outlineRows = rows;
-        self.outlineTitle.stringValue = @"File outline";
-        self.emptyOutline.stringValue = @"No sections in this file";
-        [self.outline reloadData];
-        self.needsLayout = YES;
-    }
+    [self showSyntaxOutline];
     [self updatePosition];
     [self updateSourceCount];
 }
@@ -2400,6 +2417,8 @@ static BOOL texHasAt(NSString *text, NSString *value, NSUInteger location) {
         data = marked;
     }
     self.files[self.active] = data;
+    self.syntax=nil;
+    self.syntaxPath=nil;
     [self projectChanged];
     if (self.finding) {
         self.searchStale = YES;
@@ -3019,6 +3038,7 @@ static BOOL commentedAt(NSString *text, NSUInteger offset) {
     item(menu,@"Find selection in PDF",@"chevron.right",self,@selector(findInPDF:)).enabled = self.renderedPDF && v.selectedRange.length;
     item(menu,@"Find and replace…",@"magnifyingglass",self,@selector(searchFile:));
     item(menu,@"Go to line…",@"number",self,@selector(goToLine:));
+    [self addSourceCheckItems:menu];
     return menu;
 }
 
@@ -3369,6 +3389,8 @@ static BOOL commentedAt(NSString *text, NSUInteger offset) {
         [editor captureBuild:log pdf:pdf start:started partial:partial];
         editor.currentIssue = 0;
         editor.issues = current && !document.pageCount ? [editor issuesForLog:editor.log.string] : @[];
+        editor.warningRevision=current ? revision : 0;
+        [editor refreshSourceIssues];
         editor.status.textColor = editor.issues.count ? BLRGB(0xB43831) : slate();
         editor.source.needsDisplay = YES;
         [editor.log scrollPoint:NSZeroPoint];

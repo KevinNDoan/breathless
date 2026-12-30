@@ -129,6 +129,8 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
 
 #import "stanzaboard.inc"
 #import "placesmap.inc"
+#import "manuscriptresults.inc"
+
 @interface BLManuscriptEditor () <NSTextViewDelegate,NSTextFieldDelegate>
 @property BOOL selectionReadable;
 @property BOOL verseOn;
@@ -148,6 +150,12 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
 @property (nonatomic,strong) NSScrollView *scroll;
 @property (nonatomic,strong) NSView *asset;
 @property (nonatomic,strong) NSTextField *search,*name,*editorStatus;
+@property (nonatomic,strong) BLManuscriptResults *projectResults;
+@property (nonatomic,strong) BLHoverButton *clearProjectFind;
+@property (nonatomic,strong) NSButton *binderScope;
+@property (nonatomic,copy) NSString *scopedFolder;
+@property BOOL findingProjectMatches;
+@property (nonatomic,strong) NSMutableDictionary<NSString *,NSDictionary *> *scenePlaces;
 @property (nonatomic,strong) NSMutableDictionary<NSString *,BLHoverButton *> *controls;
 @property (nonatomic,strong) NSMutableArray<NSString *> *back,*forward;
 @property (nonatomic,strong) NSMutableArray<BLReference *> *references;
@@ -190,6 +198,7 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
 @end
 
 @implementation BLManuscriptEditor
+#import "manuscriptnavigation.inc"
 #import "authoring.inc"
 #import "continuity.inc"
 #import "production.inc"
@@ -257,6 +266,14 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     BLUseInterfaceType(self.search,12);
     [self.search setAccessibilityLabel:@"Find in project"];
     BLStyleInput(self.search); self.search.delegate=self;
+    self.projectResults=[BLManuscriptResults new]; self.projectResults.hidden=YES;
+    self.projectResults.jump=^(NSInteger row){ [writer openProjectMatch:row]; };
+    self.clearProjectFind=[BLHoverButton new]; self.clearProjectFind.bordered=NO;
+    self.clearProjectFind.image=[NSImage imageWithSystemSymbolName:@"xmark.circle" accessibilityDescription:nil];
+    self.clearProjectFind.toolTip=@"Clear Project Search";
+    [self.clearProjectFind setAccessibilityLabel:self.clearProjectFind.toolTip];
+    self.clearProjectFind.target=self; self.clearProjectFind.action=@selector(clearProjectSearch:);
+    self.binderScope=BLActionButton(@"Show entire Binder",self,@selector(clearBinderScope:),NO);
     self.name=[NSTextField textFieldWithString:@""];
     self.name.bordered=self.name.bezeled=self.name.drawsBackground=NO;
     self.name.usesSingleLineMode=YES;
@@ -331,7 +348,7 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
         [me.tree refresh:me.part]; [me.cards refresh:me.part]; [me.outline refresh:me.part]; [me notice];
     };
     self.inspector.action=^(NSString *action){ [me run:action]; };
-    for (NSView *v in @[self.tree,self.search,self.inspector,self.leftGrip,self.rightGrip])
+    for (NSView *v in @[self.tree,self.projectResults,self.search,self.clearProjectFind,self.binderScope,self.inspector,self.leftGrip,self.rightGrip])
         [self addSubview:v positioned:NSWindowAbove relativeTo:nil];
     return self;
 }
@@ -411,10 +428,19 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
         ref.frame=NSMakeRect(start+main,self.top+round(rh*i),width-main,ceil(rh));
     }
     self.splitGrip.hidden=!refs; self.splitGrip.frame=NSMakeRect(start+main-3,self.top,7,MAX(1,bottom-self.top));
-    self.tree.hidden=self.search.hidden=!l;
+    BOOL matches=self.findingProjectMatches && self.query.length && !self.collection && !self.planFilter;
+    self.tree.hidden=!l || matches;
+    self.projectResults.hidden=!l || !matches;
+    self.search.hidden=!l;
+    self.clearProjectFind.hidden=!l || !matches;
+    BOOL scoped=self.scopedFolder.length && l && !matches && !self.query.length && !self.planFilter;
+    self.binderScope.hidden=!scoped;
+    self.binderScope.frame=NSMakeRect(11,bar+39,MAX(24,l-22),26);
     self.inspector.hidden=!r;
-    self.tree.frame=NSMakeRect(0,bar+39,l,MAX(1,h-bar-39));
-    self.search.frame=NSMakeRect(11,bar+5,MAX(12,l-22),28);
+    self.tree.frame=NSMakeRect(0,bar+(scoped ? 70 : 39),l,MAX(1,h-bar-(scoped ? 70 : 39)));
+    self.projectResults.frame=NSMakeRect(0,bar+39,l,MAX(1,h-bar-39));
+    self.search.frame=NSMakeRect(11,bar+5,MAX(12,l-(matches ? 42 : 22)),28);
+    self.clearProjectFind.frame=NSMakeRect(l-30,bar+7,24,24);
     self.inspector.frame=NSMakeRect(w-r,bar,r,MAX(1,h-bar));
     self.leftGrip.hidden=!l; self.rightGrip.hidden=!r;
     self.leftGrip.frame=NSMakeRect(l-3,bar,7,MAX(1,h-bar));
@@ -463,6 +489,7 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     }
     self.query=self.search.stringValue=@"";
     [self.back removeAllObjects]; [self.forward removeAllObjects];
+    self.scenePlaces=[NSMutableDictionary dictionary];
     self.sessionWords=self.sessionCharacters=0;
     self.zoom=1.22;
     self.showTree=self.showInspector=self.treeOff=self.inspectorOff=self.barOff=self.manualZoom=NO;
@@ -490,6 +517,9 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     [self.asset removeFromSuperview]; self.asset=nil;
     self.collection=nil;
     self.search.stringValue=self.query=@"";
+    self.findingProjectMatches=NO;
+    self.scopedFolder=nil;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshProjectMatches) object:nil];
     self.showInspector=self.showTree=NO;
     [self updateTree];
 }
@@ -512,6 +542,7 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     return self.binder.encoded;
 }
 - (void)notice {
+    [self scheduleProjectMatches];
     if (!self.loading && !self.readOnly && self.changed) self.changed();
     [self refreshStatus];
 }
@@ -626,6 +657,7 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     } else if (note.object==self.search) {
         self.collection=self.planFilter=nil;
         self.query=trim(self.search.stringValue);
+        self.findingProjectMatches=self.query.length>0;
         [self updateTree];
     }
 }
@@ -638,11 +670,19 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
 - (BOOL)control:(NSControl *)field textView:(NSTextView *)editor doCommandBySelector:(SEL)selector {
     (void)editor;
     if (selector==@selector(cancelOperation:) && field==self.search) {
-        self.collection=self.planFilter=nil;
-        self.query=self.search.stringValue=@""; [self updateTree]; [self focusEditor]; return YES;
+        [self clearProjectSearch:nil]; return YES;
+    }
+    if (field==self.search && self.findingProjectMatches && (selector==@selector(moveUp:) || selector==@selector(moveDown:))) {
+        NSInteger before=self.projectResults.table.selectedRow;
+        [self.projectResults choose:MAX(0,before+(selector==@selector(moveDown:) ? 1 : -1))];
+        return YES;
     }
     if (selector==@selector(insertNewline:)) {
         if (field==self.search && self.query.length) {
+            if (self.findingProjectMatches) {
+                [self openProjectMatch:MAX(0,self.projectResults.table.selectedRow)];
+                return YES;
+            }
             BLPart *found=[self matchingParts].firstObject;
             if (found) {
                 [self select:found mode:BLWriting record:YES];
@@ -672,8 +712,14 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
 }
 - (void)updateTree {
     if (!self.binder) return;
-    BOOL filter=self.planFilter || self.query.length>0;
-    [self.tree show:filter ? self.matchingParts : self.binder.root.children select:self.part flat:filter];
+    BOOL filteredSearch=self.query.length>0 && !self.findingProjectMatches;
+    BOOL filter=self.planFilter || filteredSearch;
+    BLPart *folder=self.scopedFolder.length ? [self.binder section:self.scopedFolder] : nil;
+    if (!folder.folder || folder.discarded) { self.scopedFolder=nil; folder=nil; }
+    if (folder) self.binderScope.title=[NSString stringWithFormat:@"‹  %@",folder.title];
+    [self.tree show:filter ? self.matchingParts : folder ? @[folder] : self.binder.root.children select:self.part flat:filter];
+    [self scheduleProjectMatches];
+    self.needsLayout=YES;
 }
 - (void)select:(BLPart *)part mode:(BLBookMode)mode record:(BOOL)record {
     if (part!=self.part && self.verseOn) [self configureVerse:NO];
@@ -681,13 +727,13 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     if (record && part!=self.part && self.part) {
         [self.back addObject:self.part.uid]; [self.forward removeAllObjects];
     }
-    if (self.mode==BLWriting && self.loaded.count==1) self.loaded.firstObject.data[@"position"]=@(self.text.selectedRange.location);
+    [self rememberScenePosition];
     BLBookMode previous=self.mode;
     self.mode=mode;
     self.part=part;
     self.binder.options[@"active"]=part.uid;
     self.group=part.folder ? part : part.parent;
-    if (NSWidth(self.bounds)<675 && !self.tree.hidden) { self.showTree=NO; self.treeOff=YES; }
+    if (NSWidth(self.bounds)<675 && !self.search.hidden) { self.showTree=NO; self.treeOff=YES; }
     [self.tree select:part];
     [self render];
     NSView *page=mode==BLWriting ? (self.asset ?: self.scroll) : mode==BLCorkboard ? self.cards : self.outline;
@@ -753,7 +799,10 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
         }
         self.selectionReadable=readable;
         self.text.editable=readable && !self.readOnly && !self.part.discarded;
-        self.text.selectedRange=NSMakeRange(MIN(self.text.string.length,[self.part.data[@"position"] unsignedIntegerValue]),0);
+        NSDictionary *place=self.scenePlaces[self.part.uid];
+        NSRange saved=place ? NSRangeFromString(place[@"range"]) : NSMakeRange([self.part.data[@"position"] unsignedIntegerValue],0);
+        NSUInteger at=MIN(self.text.string.length,saved.location);
+        self.text.selectedRange=NSMakeRange(at,MIN(saved.length,self.text.string.length-at));
         [self.text.entryUndoManager removeAllActions];
         [self.format refresh];
         [self.text fitDocumentToSize:self.scroll.contentView.bounds.size];
@@ -763,7 +812,12 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     self.needsLayout=YES;
     [self layoutSubtreeIfNeeded];
     if (self.searchContextChanged) self.searchContextChanged(YES);
-    if (self.mode==BLWriting && !self.asset) [self.text scrollRangeToVisible:self.text.selectedRange];
+    if (self.mode==BLWriting && !self.asset) {
+        NSString *origin=self.scenePlaces[self.part.uid][@"origin"];
+        if (origin) [self.text scrollPoint:NSPointFromString(origin)];
+        else [self.text scrollRangeToVisible:self.text.selectedRange];
+        [self.text syncCaret];
+    }
 }
 - (void)refreshStatus {
     if (!self.part) return;
@@ -936,6 +990,7 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
         [self addVerse:m];
         [self addResearchWork:m];
         [self item:m title:@"Research Tools" key:@"sources"].submenu=self.sourceCommands;
+        [self item:m title:@"Review Scene Notes…" key:@"sceneNotes"];
         [m addItem:NSMenuItem.separatorItem];
         [self item:m title:@"Compile" key:@"publish"].submenu=self.compileMenu;
         [self item:m title:@"Back Up Manuscript…" key:@"backup"];
@@ -952,7 +1007,13 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
             item.keyEquivalent=@(++i).stringValue;
         }
         [m addItem:NSMenuItem.separatorItem];
-        [self item:m title:@"Show Binder" key:@"binder"].state=!self.tree.hidden;
+        [self item:m title:@"Show Binder" key:@"binder"].state=!self.search.hidden;
+        NSMenuItem *reveal=[self item:m title:@"Reveal Section in Binder" key:@"revealSection"];
+        reveal.keyEquivalent=@"b"; reveal.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagOption;
+        if (self.scopedFolder) [self item:m title:@"Show Entire Binder" key:@"clearBinderScope"];
+        BLPart *focusFolder=self.part.folder ? self.part : self.part.parent;
+        if (focusFolder.parent && !focusFolder.discarded && ![focusFolder.uid isEqual:self.scopedFolder])
+            [self item:m title:@"Focus Binder on This Folder" key:@"focusBinderScope"];
         [self item:m title:@"Show Inspector" key:@"inspect"].state=!self.inspector.hidden;
         [self item:m title:@"Binder Display" key:@"display"].submenu=self.binderDisplay;
         if (self.annotationOrigin) [self tool:m name:@"Return to Writing Position" code:@"returnAnnotation"];
@@ -985,7 +1046,14 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     NSMenu *m=[self.format documentMenuNamed:name];
     if ([name isEqual:@"Edit"]) {
         [m addItem:NSMenuItem.separatorItem];
-        [self item:m title:@"Find in Project" key:@"findProject"];
+        NSMenuItem *find=[self item:m title:@"Find in Project" key:@"findProject"];
+        find.keyEquivalent=@"f"; find.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagShift;
+        if (self.findingProjectMatches && self.projectResults.rows.count) {
+            for (NSUInteger i=0;i<2;i++) {
+                NSMenuItem *step=[self item:m title:i ? @"Previous Project Match" : @"Next Project Match" key:i ? @"previousProjectMatch" : @"nextProjectMatch"];
+                step.keyEquivalent=@"g"; step.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagOption|(i ? NSEventModifierFlagShift : 0);
+            }
+        }
     }
     return m;
 }
@@ -1156,6 +1224,13 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     }
     if ([key isEqual:@"readerEdition"]) { [self readingEdition]; return; }
     if ([key isEqual:@"submissionPackage"]) { [self submissionForm:nil]; return; }
+    if ([key isEqual:@"sceneNotes"]) { [self showSceneNotes]; return; }
+    if ([key isEqual:@"revealSection"]) { [self revealSectionInBinder]; return; }
+    if ([key isEqual:@"focusBinderScope"]) { [self focusBinderScope]; return; }
+    if ([key isEqual:@"clearBinderScope"]) { [self clearBinderScope:nil]; return; }
+    if ([key isEqual:@"nextProjectMatch"] || [key isEqual:@"previousProjectMatch"]) {
+        [self advanceProjectMatch:[key isEqual:@"previousProjectMatch"]];return;
+    }
     if ([key hasPrefix:@"source:"]) { [self evidenceCommand:[key substringFromIndex:7]]; return; }
     if ([key hasPrefix:@"cue:"]) { [self interviewCommand:[key substringFromIndex:4]]; return; }
     if ([key hasPrefix:@"poem:"]) { [self verseCommand:[key substringFromIndex:5]]; return; }
@@ -1163,10 +1238,10 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     if ([key hasPrefix:@"arc:"]) { [self narrativeCommand:[key substringFromIndex:4] options:nil]; return; }
     if ([key hasPrefix:@"author:"]) { [self authorAction:[key substringFromIndex:7]]; return; }
     if ([key isEqual:@"binder"] || [key isEqual:@"findProject"]) {
-        self.showTree=self.tree.hidden || [key isEqual:@"findProject"]; self.treeOff=!self.showTree;
+        self.showTree=self.search.hidden || [key isEqual:@"findProject"]; self.treeOff=!self.showTree;
         if (self.showTree) self.showInspector=NO;
         self.needsLayout=YES; [self layoutSubtreeIfNeeded];
-        if (self.showTree) BLReveal(self.tree,-9,0);
+        if (self.showTree) BLReveal(self.projectResults.hidden ? (NSView *)self.tree : self.projectResults,-9,0);
         if ([key isEqual:@"findProject"]) [self.search selectText:nil];
     } else if ([key isEqual:@"inspect"]) {
         self.showInspector=self.inspector.hidden; self.inspectorOff=!self.showInspector;
@@ -1224,6 +1299,7 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
         [self run:@"findProject"];
         self.planFilter=nil;
         self.collection=[key hasPrefix:@"collection:"] ? [key substringFromIndex:11] : nil;
+        self.findingProjectMatches=NO;
         self.query=self.search.stringValue=self.collection ?: @"";
         [self updateTree];
     } else if (self.readOnly) return;
@@ -1553,7 +1629,18 @@ static const CGFloat defaultBinderWidth=232, defaultInspectorWidth=260, defaultR
     }
     if (!flags && event.keyCode==53 && self.composition) { [self endComposition]; return YES; }
     if (flags==(cmd|NSEventModifierFlagShift) && [key isEqual:@"f"]) { [self run:@"findProject"]; return YES; }
+    if (!flags && event.keyCode==53 && self.findingProjectMatches && self.window.firstResponder==self.projectResults.table) {
+        [self clearProjectSearch:nil];return YES;
+    }
+    if (!flags && (event.keyCode==36 || event.keyCode==76) && self.window.firstResponder==self.projectResults.table) {
+        [self openProjectMatch:self.projectResults.table.selectedRow];return YES;
+    }
+    NSEventModifierFlags projectMatch=cmd|NSEventModifierFlagOption;
+    if ((flags & ~NSEventModifierFlagShift)==projectMatch && [key isEqual:@"g"] && self.findingProjectMatches) {
+        [self advanceProjectMatch:(flags&NSEventModifierFlagShift)!=0];return YES;
+    }
     if (flags==(cmd|NSEventModifierFlagOption) && [key isEqual:@"0"]) { [self run:@"resetPanes"]; return YES; }
+    if (flags==(cmd|NSEventModifierFlagOption) && [key isEqual:@"b"]) { [self revealSectionInBinder]; return YES; }
     if (flags==(cmd|NSEventModifierFlagOption) && [key isEqual:@"r"]) { [self run:@"expand"]; return YES; }
     if (flags==cmd) {
         if ([@[@"1",@"2",@"3"] containsObject:key]) { [self run:@[@"edit",@"cards",@"outline"][key.intValue-1]]; return YES; }

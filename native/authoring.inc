@@ -672,9 +672,10 @@ static BOOL plannerInteger(NSString *value,NSInteger low,NSInteger high,NSIntege
     [self updateTree]; [self showOverview]; [self notice];
 }
 
-- (BOOL)navigationPaneVisible { return !self.tree.hidden; }
+- (BOOL)navigationPaneVisible { return !self.search.hidden; }
 - (NSDictionary *)workspaceState {
     if (!self.part || self.recovery) return @{};
+    [self rememberScenePosition];
     NSRange selection=self.text.selectedRange; NSPoint origin=self.scroll.documentVisibleRect.origin;
     NSMutableArray *references=[NSMutableArray array];
     for (BLReference *ref in self.references) if (!ref.snapshot && ref.part.uid) [references addObject:ref.part.uid];
@@ -684,7 +685,8 @@ static BOOL plannerInteger(NSString *value,NSInteger low,NSInteger high,NSIntege
         @"treeOff":@(self.treeOff),@"inspectorOff":@(self.inspectorOff),@"barOff":@(self.barOff),
         @"showTree":@(self.showTree),@"showInspector":@(self.showInspector),@"inspectorPage":@(self.inspector.activePage),
         @"treeState":self.tree.viewState,@"cardState":self.cards.viewState,@"outlineState":self.outline.viewState,
-        @"references":references,@"assetPosition":@(BLMaterialPosition(self.asset))};
+        @"references":references,@"assetPosition":@(BLMaterialPosition(self.asset)),@"scenePlaces":self.scenePlaces.copy ?: @{},
+        @"binderScope":self.scopedFolder ?: @""};
 }
 - (void)restoreWorkspace:(NSDictionary *)state {
     if (![state isKindOfClass:NSDictionary.class] || self.recovery || ![state[@"part"] isKindOfClass:NSString.class]) return;
@@ -701,6 +703,9 @@ static BOOL plannerInteger(NSString *value,NSInteger low,NSInteger high,NSIntege
     for (BLReference *ref in self.references) [ref removeFromSuperview];
     [self.references removeAllObjects];
     [self select:p mode:MIN(BLOutliner,MAX(BLWriting,number(@"mode",BLWriting))) record:NO];
+    [self restoreScenePositions:state[@"scenePlaces"]];
+    self.scopedFolder=[state[@"binderScope"] isKindOfClass:NSString.class] ? state[@"binderScope"] : nil;
+    [self updateTree];
     if (self.mode==BLWriting && NSWidth(self.bounds)>=480 && [state[@"references"] isKindOfClass:NSArray.class]) {
         for (NSString *uid in state[@"references"]) {
             if (![uid isKindOfClass:NSString.class]) continue;
@@ -726,6 +731,7 @@ static BOOL plannerInteger(NSString *value,NSInteger low,NSInteger high,NSIntege
     [self layoutSubtreeIfNeeded];
     NSMutableArray<NSView *> *panes=[NSMutableArray array];
     if (!self.tree.hidden) [panes addObject:self.tree.focusTarget];
+    else if (!self.projectResults.hidden) [panes addObject:self.projectResults.table];
     if (self.mode==BLWriting) [panes addObject:self.asset ?: self.text];
     else [panes addObject:self.mode==BLCorkboard ? self.cards.focusTarget : self.outline.focusTarget];
     for (BLReference *ref in self.references) if (!ref.hidden)
