@@ -1,0 +1,356 @@
+#import "picturehandles.inc"
+@interface BLWritingView (DocumentProbe)
+- (NSArray *)visibleRows;
+- (NSArray<NSArray<NSString *> *> *)formatInspection;
+- (BOOL)applyMeasurement:(CGFloat)value kind:(NSInteger)kind previous:(NSTextTab *)stop;
+- (void)editPicture:(NSInteger)degrees crop:(NSString *)edges;
+- (void)insertPDFPage:(NSInteger)page data:(NSData *)data replace:(BOOL)replace;
+- (void)offerPasteChoices:(NSRange)range attributes:(NSDictionary *)attrs;
+- (NSMenu *)pasteChoices;
+- (void)captureClipboardSelection;
+@end
+@interface BLFormatBar (GridProbe)
+- (NSData *)accessibleTable:(NSArray *)rows;
+- (void)insertGrid:(NSArray *)grid;
+- (NSAttributedString *)numberedContentsFor:(NSRange)insertion;
+- (void)editTable:(NSString *)key;
+- (NSMenu *)toolbarOptions;
+@end
+
+static void checkMergedParagraphs(BLWritingView *view, BLFormatBar *bar, NSInteger width) {
+    [view loadBody:@"" archive:@""];
+    NSMutableArray *source=[@[@"A one\nA two\n",@"B one\n\nB three\n",@"C\n",@"\n",@"E one\nE two\n",@"F\n",@"G\n",@"H\n",@"I\n"] mutableCopy];
+    NSMutableArray *cells=[NSMutableArray array];
+    for (NSString *s in source) [cells addObject:[[NSAttributedString alloc] initWithString:s attributes:view.bodyAttributes]];
+    [bar insertGrid:@[[cells subarrayWithRange:NSMakeRange(0,3)],[cells subarrayWithRange:NSMakeRange(3,3)],[cells subarrayWithRange:NSMakeRange(6,3)]]];
+    view.selectedRange=NSMakeRange(0,[view.string rangeOfString:width==3 ? @"F" : @"E two"].location+1);
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Merge Selected Cells");
+    view.selectedRange=[view.string rangeOfString:@"A two"];
+    type(view,@"A two revised\nA three");
+    source[0]=@"A one\nA two revised\nA three\n";
+    NSString *archive=[view encodedDocument:NULL];
+    NSString *body=view.string.copy;
+    check(archive.length && [view loadBody:body archive:archive],@"Reopen a rectangular merge");
+    check([view.string isEqual:body],@"Reopening preserves merged cell contents");
+    view.selectedRange=NSMakeRange(0,0);
+    NSTextTableBlock *head=[view tableCellAt:0];
+    check(head.rowSpan==2 && head.columnSpan==width,@"Rectangular cell spans survive reloading");
+    NSRange group=[view rowGroupAt:0];
+    check(group.location==0 && NSMaxRange(group)==[view.string rangeOfString:@"G\n"].location,@"Rectangular merge joins its spanned rows only");
+    check([view unbrokenTableHeight:group]>0,@"Merged rows have a measured height");
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Keep Row Together");
+    check([view.textStorage attribute:@"BLKeepRow" atIndex:NSMaxRange(group)-1 effectiveRange:NULL] &&
+          ![view.textStorage attribute:@"BLKeepRow" atIndex:NSMaxRange(group) effectiveRange:NULL],@"Keep an entire merged group intact without tagging its neighbor");
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Repeat Rows Through Selection");
+    NSRange mergedRange=[view.textStorage rangeOfTextBlock:[view tableCellAt:0] atIndex:0];
+    NSData *html=[bar accessibleTable:@[@[[view.textStorage attributedSubstringFromRange:mergedRange]]]];
+    NSString *markup=[[NSString alloc] initWithData:html encoding:NSUTF8StringEncoding];
+    check([markup containsString:@"<th scope=\"colgroup\""] && [markup containsString:@"rowspan=\"2\""],@"Accessible merged heading preserves row and column groups");
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Split Cell");
+    NSUInteger offset=0;
+    for (NSUInteger i=0;i<source.count;i++) {
+        NSTextTableBlock *b=[view tableCellAt:offset];
+        check(b && b.startingRow==(NSInteger)i/3 && b.startingColumn==(NSInteger)i%3,@"Restore coordinates of merged cells");
+        NSRange r=[view.textStorage rangeOfTextBlock:b atIndex:offset];
+        check([[view.string substringWithRange:r] isEqual:source[i]],@"Split restores all paragraphs and blank cells");
+        check(![view.textStorage attribute:@"BLMergedCellEnd" atIndex:NSMaxRange(r)-1 effectiveRange:NULL],@"Remove split markers");
+        offset=NSMaxRange(r);
+    }
+}
+static void checkFormatInspector(BLWritingView *view) {
+    [view loadBody:@"Heading\nImported" archive:@""];
+    view.selectedRange=NSMakeRange(0,7);
+    [view applyStyle:2];
+    [view.textStorage addAttributes:@{NSFontAttributeName:[NSFont fontWithName:@"Georgia" size:19],
+        NSForegroundColorAttributeName:BLRGB(0xB63362)} range:NSMakeRange(2,3)];
+    view.selectedRange=NSMakeRange(3,0);
+    NSArray *rows=view.formatInspection;
+    check([rows[0][0] containsString:@"Heading 2"] && [rows[0][1] containsString:@"heading style"],@"Identify the base heading at the caret");
+    check([rows containsObject:@[@"Font size  ·  Local override",@"Base 17 pt    →    Current 19 pt"]] &&
+          [rows containsObject:@[@"Space after  ·  Inherited",@"8 pt"]],@"Separate overrides from inherited paragraph formatting");
+    check([[rows description] containsString:@"#B63362"],@"Inspect local color changes");
+    [view.textStorage setAttributes:@{NSFontAttributeName:[NSFont fontWithName:@"Menlo" size:12]} range:NSMakeRange(8,8)];
+    view.selectedRange=NSMakeRange(10,0);
+    rows=view.formatInspection;
+    check([rows[0][1] containsString:@"No stored style"] && [rows[1][0] containsString:@"Differs from base"],@"Flattened runs use an explicit fallback comparison");
+    check([view.string isEqual:@"Heading\nImported"] && NSEqualRanges(view.selectedRange,NSMakeRange(10,0)),@"Inspect without changing the text or selection");
+}
+static void checkWritingOptions(BLWritingView *view, BLFormatBar *bar) {
+    checkFormatInspector(view);
+    [view loadBody:@"First\nText\n\f\nSecond\nLast" archive:@""];
+    view.selectedRange=[view.string rangeOfString:@"First"]; [view applyStyle:1];
+    view.selectedRange=[view.string rangeOfString:@"Second"]; [view applyStyle:1];
+    view.selectedRange=NSMakeRange(0,0);
+    pageAction(view.pageElementsMenu,@"Running Chapter");
+    check([view.pageElementEditor.string isEqual:@"First"],@"Running chapter follows first heading");
+    [view endPageElementEditing];
+    [view editPageElement:NO page:2];
+    check([view.pageElementEditor.string isEqual:@"Second"],@"Running chapter follows the next chapter");
+    [view endPageElementEditing];
+    NSString *chapterArchive=[view encodedDocument:NULL];
+    [view loadBody:@"" archive:chapterArchive];
+    [view editPageElement:NO page:2];
+    check([view.pageElementEditor.string isEqual:@"Second"],@"Running chapter remains dynamic after reopening");
+    [view endPageElementEditing];
+    NSAttributedString *contents=[bar numberedContentsFor:NSMakeRange(0,0)];
+    check([contents.string containsString:@"· "] && [contents.string containsString:@"\t1\n"] && [contents.string containsString:@"\t2\n"],@"Numbered contents repaginate with dotted leaders");
+    [view loadBody:@"Alpha\nBeta\nGamma" archive:@""];
+    view.selectedRange=NSMakeRange(0,view.string.length);
+    [view toggleList:YES];
+    view.selectedRange=[view.string rangeOfString:@"Beta"];
+    choose([view writingTools:@"Writing"],@"Move Paragraph Up");
+    check([view.string isEqual:@"1. Beta\n2. Alpha\n3. Gamma"],@"Reordering numbered siblings keeps marker order");
+    [view loadBody:@"Parent\nChild\nAnother\nLast" archive:@""];
+    [view selectAll:nil]; [view toggleList:YES];
+    view.selectedRange=[view.string rangeOfString:@"Child"]; [view insertTab:nil];
+    view.selectedRange=[view.string rangeOfString:@"Parent"];
+    [view.undoManager removeAllActions];
+    choose([view writingTools:@"Writing"],@"Move Paragraph Down");
+    check([view.string isEqual:@"1. Another\n2. Parent\na. Child\n3. Last"],@"Child follows parent and renumbers the adjacent sibling");
+    [view.undoManager undo];
+    check([view.string isEqual:@"1. Parent\na. Child\n2. Another\n3. Last"],@"Undo the entire nested list move");
+    view.selectedRange=NSUnionRange([view.string rangeOfString:@"Another"],[view.string rangeOfString:@"Last"]);
+    choose([view writingTools:@"Writing"],@"Move Paragraph Up");
+    check([view.string isEqual:@"1. Another\n2. Last\n3. Parent\na. Child"],@"Multiple list items pass a subtree at the end");
+    [view loadBody:@"Red\nBlue\nGreen\nYellow" archive:@""];
+    [view selectAll:nil]; [view toggleList:YES];
+    view.selectedRange=[view.string rangeOfString:@"Blue"]; [view toggleList:NO];
+    view.selectedRange=[view.string rangeOfString:@"Blue"];
+    choose([view writingTools:@"Writing"],@"Move Paragraph Down");
+    check([view.string isEqual:@"1. Red\n2. Green\n• Blue\n1. Yellow"],@"A moved bullet restarts the next numbered sequence");
+    [view loadBody:@"This technical passage and ordinary prose" archive:@""];
+    NSMenuItem *language=[NSMenuItem new]; language.identifier=@"spellLanguage"; language.representedObject=@"en_GB";
+    [view writingCommand:language];
+    view.selectedRange=[view.string rangeOfString:@"technical passage"];
+    choose([view writingTools:@"Writing"],@"Exclude Passage from Spelling Check");
+    NSString *proofing=[view encodedDocument:NULL];
+    [view loadBody:@"" archive:proofing];
+    check([view.spellingLanguage isEqual:@"en_GB"] && [view spellingExcluded:[view.string rangeOfString:@"This technical"]] &&
+          ![view spellingExcluded:[view.string rangeOfString:@"ordinary"]],@"Saved language and partially overlapping exclusion");
+    [view loadBody:@"Style options\nMore" archive:@""];
+    check(!view.spellingLanguage && ![view spellingExcluded:NSMakeRange(0,5)],@"Spelling settings never leak to another document");
+    view.selectedRange=NSMakeRange(0,5);
+    choose([[view writingTools:@"Style Studio"] itemWithTitle:@"Page Breaks"].submenu,@"Keep with Next");
+    check(view.currentAttributes[@"BLKeepNext"]!=nil,@"Apply Keep with Next");
+    [view loadBody:@"" archive:[view encodedDocument:NULL]];
+    view.selectedRange=NSMakeRange(0,1);
+    check(view.currentAttributes[@"BLKeepNext"]!=nil,@"Keep with Next survives a save");
+    [view loadBody:@"" archive:@""];
+    type(view,@"*"); type(view,@" ");
+    check([view.string isEqual:@"• "],@"Automatic list conversion");
+    [view.undoManager undo];
+    check([view.string isEqual:@"* "],@"Undo automatic list restores typed text");
+
+    [view loadBody:@"" archive:@""];
+    BOOL dashes=view.automaticDashSubstitutionEnabled,quotes=view.automaticQuoteSubstitutionEnabled;
+    view.automaticDashSubstitutionEnabled=YES;
+    type(view,@"-"); type(view,@"-");
+    check([view.string isEqual:@"—"],@"Smart dash conversion");
+    [view.undoManager undo]; check([view.string isEqual:@"--"],@"Undo smart dash keeps literal hyphens");
+    view.automaticDashSubstitutionEnabled=dashes;
+    [view loadBody:@"" archive:@""];
+    view.automaticQuoteSubstitutionEnabled=YES;
+    type(view,@"\"");
+    check([view.string isEqual:NSLocale.currentLocale.quotationBeginDelimiter],@"Smart opening quote");
+    [view.undoManager undo]; check([view.string isEqual:@"\""],@"Undo quote keeps the typed quote");
+    view.automaticQuoteSubstitutionEnabled=quotes;
+    [view loadBody:@"Alpha\nBeta\nGamma" archive:@""];
+    [view fitDocumentToSize:NSMakeSize(800,500)];
+    view.selectedRange=NSMakeRange(7,0);
+    __block NSInteger moves=0;
+    view.reorderText=^(NSArray *sources,NSRange target,void (^perform)(void)){
+        NSMutableIndexSet *covered=[NSMutableIndexSet indexSet];
+        for (NSValue *piece in sources) {
+            check(![covered intersectsIndexesInRange:piece.rangeValue],@"Reorder sources do not overlap");
+            [covered addIndexesInRange:piece.rangeValue];
+        }
+        check([covered containsIndexesInRange:target] && covered.count==target.length,@"Reorder exactly covers the replaced range");
+        moves++;
+        perform();
+    };
+    choose([view writingTools:@"Writing"],@"Move Paragraph Up");
+    check([view.string isEqual:@"Beta\nAlpha\nGamma"] && moves==1,@"Move a paragraph and report the permutation to discussion anchors");
+    choose([view writingTools:@"Writing"],@"Move Paragraph Down");
+    check([view.string isEqual:@"Alpha\nBeta\nGamma"] && moves==2,@"Move a paragraph down");
+    view.selectedRange=NSMakeRange(0,5);
+    NSMenuItem *snippet=[NSMenuItem new];
+    snippet.identifier=@"snippet"; snippet.representedObject=@"[{selection}]";
+    [view writingCommand:snippet];
+    check([view.string hasPrefix:@"[Alpha]"],@"Expand a snippet using the selected text");
+    [view loadBody:@"rose red rose pink rose" archive:@""];
+    view.selectedRange=NSMakeRange(0,4);
+    NSEventModifierFlags keys=NSEventModifierFlagCommand|NSEventModifierFlagControl;
+    check(press(view,@"d",keys) && view.selectedRanges.count==2,@"Select next word");
+    check(press(view,@"d",keys|NSEventModifierFlagShift) && view.selectedRanges.lastObject.rangeValue.location==19,@"Skip a repeated word");
+    [view insertText:@"iris" replacementRange:NSMakeRange(NSNotFound,0)];
+    check([view.string isEqual:@"iris red rose pink iris"],@"Simultaneous replacement respects skipped words");
+    [view loadBody:@"Travel" archive:@""];
+    view.selectedRange=NSMakeRange(0,6);
+    check([view applyMeasurement:72 kind:0 previous:nil] && view.paperMargins.left==72,@"Precise left margin");
+    check(![view applyMeasurement:613 kind:0 previous:nil],@"Reject impossible margin");
+    check([view applyMeasurement:20 kind:4 previous:nil] && [view applyMeasurement:36 kind:7 previous:nil],@"Exact indent and tab");
+    NSParagraphStyle *p=view.currentAttributes[NSParagraphStyleAttributeName];
+    check(p.firstLineHeadIndent==20 && p.tabStops.count==1 && p.tabStops.firstObject.location==36,@"Numerical ruler edit changes paragraph geometry");
+    choose(view.measurementMenu,@"Centimeters");
+    check([view.measurementMenu itemWithTitle:@"Centimeters"].state==1,@"Metric ruler");
+    choose(view.measurementMenu,@"Inches");
+    [view choosePaper:@"Notebook · 432 × 648 pt"];
+    check(view.paperSize.width==432 && view.paperSize.height==648,@"Choose custom paper");
+    NSString *saved=[view encodedDocument:NULL];
+    [view loadBody:@"" archive:saved];
+    check(view.paperSize.height==648 && view.paperMargins.left==72,@"Round trip paper and margins");
+    view.selectedRange=NSMakeRange(0,view.string.length);
+    [view offerPasteChoices:view.selectedRange attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:18]}];
+    choose(view.pasteChoices,@"Match Destination Style");
+    check(fontAt(view,0).pointSize==18,@"Post-paste style chooser");
+    view.selectedRange=NSMakeRange(0,1);
+    choose([view writingTools:@"Style Studio"],@"Use Current Font, Spacing & Paper for New Documents");
+    [view loadBody:@"" archive:@""];
+    [view applyNewDocumentDefaults];
+    check(view.paperSize.height==648 && [view.typingAttributes[NSFontAttributeName] pointSize]==18,@"New-document preferences");
+    choose([view writingTools:@"Style Studio"],@"Restore New Document Defaults");
+    [view loadBody:@"" archive:@""];
+    check(view.paperSize.height==792 && [view.typingAttributes[NSFontAttributeName] pointSize]==11,@"Restore new-document preferences");
+    choose(bar.toolbarOptions,@"Restore Defaults");
+    choose(bar.toolbarOptions,@"Compact");
+    check([bar.toolbarOptions itemWithTitle:@"Compact"].state==1,@"Compact toolbar");
+    choose([bar.toolbarOptions itemWithTitle:@"Lists"].submenu,@"Move to Start");
+    choose([bar.toolbarOptions itemWithTitle:@"Lists"].submenu,@"Keep Visible Longer");
+    check([[[bar.toolbarOptions itemWithTitle:@"Lists"].submenu itemWithTitle:@"Keep Visible Longer"] state]==1,@"Choose overflow priority");
+    choose(bar.toolbarOptions,@"Arrange Individual Tools");
+    NSMenu *single=[bar.toolbarOptions itemWithTitle:@"Italic"].submenu;
+    check(single!=nil,@"Expose individual tools");
+    choose(single,@"Move to Start");
+    choose([bar.toolbarOptions itemWithTitle:@"Italic"].submenu,@"Keep Visible Longer");
+    NSArray *groups=[bar valueForKey:@"groups"];
+    check([groups.firstObject isEqual:@[@"italic"]] && [[bar valueForKey:@"priority"] containsObject:@"italic"],@"Move and prioritize an individual command");
+    NSMutableSet *individual=[NSMutableSet set];
+    for (NSArray *g in groups) [individual addObject:g.firstObject];
+    check(groups.count==individual.count && individual.count==[[bar valueForKey:@"buttons"] count]-2,@"Every command appears once");
+    choose(bar.toolbarOptions,@"Arrange Individual Tools");
+    check([[bar.toolbarOptions itemWithTitle:@"Lists"].submenu itemWithTitle:@"Keep Visible Longer"].state==1,@"Retain the independent group layout");
+    choose(bar.toolbarOptions,@"Restore Defaults");
+    check([bar.toolbarOptions itemWithTitle:@"Automatic"].state==1,@"Restore toolbar defaults");
+
+    choose([bar.insertMenu itemWithTitle:@"Table"].submenu,@"3 rows × 2 columns");
+    NSArray *content=@[@"Count",@"Plant",@"30",@"Rose",@"5",@"Iris"];
+    for (NSUInteger i=0;i<content.count;i++) {
+        if (i) check(press(view,@"\t",0),@"Navigate table");
+        type(view,content[i]);
+    }
+    view.selectedRange=NSMakeRange(0,0);
+    [bar editTable:@"grid:sortNumberHeader"];
+    check([view.string hasPrefix:@"Count\nPlant\n5\nIris\n30\nRose\n"] && moves==3,@"Numeric table sort with fixed header");
+    setTableStyle(bar,@"Table Style",@"Sage");
+    check([view tableCellAt:0].backgroundColor!=nil,@"Apply a table style");
+    setTableStyle(bar,@"Column Width",@"Distribute Evenly");
+    check(fabs([view tableCellAt:0].contentWidth-50)<.01,@"Apply column widths");
+    NSTextTableBlock *firstCell=[view tableCellAt:0];
+    [view.layoutManager ensureLayoutForTextContainer:view.textContainer];
+    NSRect bounds=[view.layoutManager boundsRectForTextBlock:firstCell atIndex:0 effectiveRange:NULL];
+    NSPoint edge=NSMakePoint(view.textContainerOrigin.x+NSMaxX(bounds),view.textContainerOrigin.y+NSMidY(bounds));
+    [view mouseDown:mouse(view,NSEventTypeLeftMouseDown,edge)];
+    edge.x-=28;
+    [view mouseDragged:mouse(view,NSEventTypeLeftMouseDragged,edge)];
+    [view mouseUp:mouse(view,NSEventTypeLeftMouseUp,edge)];
+    check([view tableCellAt:0].contentWidth<49,@"Drag table border to change column width");
+    view.selectedRange=NSMakeRange(0,[view.string rangeOfString:@"Plant"].location+1);
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Merge Selected Cells");
+    check([view tableCellAt:0].columnSpan==2 && [view.string hasPrefix:@"Count\nPlant\n"],@"Merge both header cells without discarding text");
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Split Cell");
+    check([view tableCellAt:0].columnSpan==1 && [view tableCellAt:6].startingColumn==1,@"Split a merged cell");
+    view.reorderText=nil;
+    checkMergedParagraphs(view,bar,2);
+    checkMergedParagraphs(view,bar,3);
+    [view loadBody:@"" archive:@""];
+    NSMutableArray *pageRows=[NSMutableArray array];
+    for (NSInteger i=0;i<42;i++) {
+        NSString *name=i ? [NSString stringWithFormat:@"Note %ld\n",i] : @"Heading & title\n";
+        [pageRows addObject:@[[[NSAttributedString alloc] initWithString:name attributes:view.bodyAttributes],
+            [[NSAttributedString alloc] initWithString:@"Value\n" attributes:view.bodyAttributes]]];
+    }
+    [bar insertGrid:pageRows];
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Repeat First Row on Each Page");
+    check([view.textStorage attribute:@"BLTableHeader" atIndex:0 effectiveRange:NULL]!=nil,@"Select a table header");
+    NSView *output=[view printViewWithInfo:NSPrintInfo.sharedPrintInfo.copy];
+    NSString *page2=pageOutput(output,2);
+    check([page2 containsString:@"Heading"] && [page2 containsString:@"Note"],@"Page two repeats the designated column names");
+    view.selectedRange=[view.string rangeOfString:@"Note 1\n"];
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Repeat Rows Through Selection");
+    NSString *twoHeaders=pageOutput([view printViewWithInfo:NSPrintInfo.sharedPrintInfo.copy],2);
+    check([twoHeaders containsString:@"Heading"] && [twoHeaders containsString:@"Note 1 Value"],@"Repeat a two-row header");
+    NSData *tagged=view.sectionPDF;
+    CGDataProviderRef provider=CGDataProviderCreateWithCFData((__bridge CFDataRef)tagged);
+    CGPDFDocumentRef taggedDoc=CGPDFDocumentCreateWithProvider(provider);
+    CGPDFDictionaryRef tree=NULL;
+    check(taggedDoc && CGPDFDictionaryGetDictionary(CGPDFDocumentGetCatalog(taggedDoc),"StructTreeRoot",&tree),@"Tagged PDF has a document structure tree");
+    NSString *pdfBytes=[[NSString alloc] initWithData:tagged encoding:NSISOLatin1StringEncoding];
+    check([pdfBytes containsString:@"/TH"] && [pdfBytes containsString:@"/TD"],@"PDF uses separate header and data cell tags");
+    CGPDFDocumentRelease(taggedDoc); CGDataProviderRelease(provider);
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Repeat First Row on Each Page");
+    NSAttributedString *header=[view.textStorage attributedSubstringFromRange:NSMakeRange(0,@"Heading & title\n".length)];
+    NSString *html=[[NSString alloc] initWithData:[bar accessibleTable:@[@[header],pageRows[1]]] encoding:NSUTF8StringEncoding];
+    check([html containsString:@"<th scope=\"col\">Heading &amp; title</th>"] && [html containsString:@"<td>Note 1</td>"],@"Accessible HTML separates header and data cells");
+    view.selectedRange=[view.string rangeOfString:@"Note 1\n"];
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Keep Row Together");
+    check([view.textStorage attribute:@"BLKeepRow" atIndex:view.selectedRange.location effectiveRange:NULL]!=nil,@"Keep a selected row together");
+    // This fixture hosts the text view without a clip view. Position its
+    // top edge explicitly after the long-table pagination test.
+    [view setFrameOrigin:NSMakePoint(0,NSHeight(view.superview.bounds)-NSHeight(view.frame))];
+    [view setBoundsOrigin:NSZeroPoint];
+    NSArray *handles=[view visibleRows];
+    check(handles.count>=4,@"Table row handles are available");
+    NSRect grab=[handles[1][2] rectValue],dest=[handles[3][2] rectValue];
+    [view mouseDown:mouse(view,NSEventTypeLeftMouseDown,NSMakePoint(NSMidX(grab),NSMidY(grab)))];
+    check([[view.string substringWithRange:view.selectedRange] isEqual:@"Note 1\nValue\n"],@"Click the row handle to select the entire row");
+    [view mouseDragged:mouse(view,NSEventTypeLeftMouseDragged,NSMakePoint(NSMidX(dest),NSMidY(dest)))];
+    [view mouseUp:mouse(view,NSEventTypeLeftMouseUp,NSMakePoint(NSMidX(dest),NSMidY(dest)))];
+    check([view.string hasPrefix:@"Heading & title\nValue\nNote 2\nValue\nNote 3\nValue\nNote 1\nValue\n"],@"Drag a full row to a new position");
+    [view setFrameOrigin:NSZeroPoint];
+    NSString *markedTable=[view encodedDocument:NULL];
+    [view loadBody:@"" archive:markedTable];
+    check([view.textStorage attribute:@"BLTableHeader" atIndex:0 effectiveRange:NULL] &&
+          [view.textStorage attribute:@"BLKeepRow" atIndex:[view.string rangeOfString:@"Note 1\n"].location effectiveRange:NULL],@"Table pagination settings round trip");
+
+
+    [view loadBody:@"" archive:@""];
+    NSAttributedString *largeCell=[[NSAttributedString alloc] initWithString:@"One\nTwo\nThree\nFour\n" attributes:view.bodyAttributes];
+    pageRows[26]=@[largeCell,largeCell];
+    [bar insertGrid:pageRows];
+    NSUInteger one=[view.string rangeOfString:@"One\nTwo\nThree\nFour"].location;
+    view.selectedRange=NSMakeRange(one,0);
+    choose([bar.formatMenu itemWithTitle:@"Table"].submenu,@"Keep Row Together");
+    NSUInteger glyph=[view.layoutManager glyphIndexForCharacterAtIndex:one];
+    NSRect kept=[view.layoutManager lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL];
+    check(NSMinY(kept)>=808,@"Keep a multi-line row together by starting on the next sheet");
+    [view loadBody:@"" archive:@""];
+    checkPictureHandles(view);
+    [view loadBody:@"" archive:@""];
+    check([view insertImage:BLMark(240,0)],@"Insert image for cropping");
+    [view selectImageAtIndex:0];
+    choose(view.imageMenu,@"Decorative Image");
+    [view editPicture:0 crop:@"0, 25, 0, 25"];
+    NSTextAttachment *photo=view.currentAttributes[NSAttachmentAttributeName];
+    check(photo.attachmentCell.cellSize.height==2*photo.attachmentCell.cellSize.width,@"Crop preserves the shape of the remaining area");
+    choose(view.imageMenu,@"Rotate Left");
+    saved=[view encodedDocument:NULL];
+    [view loadBody:@"" archive:saved]; [view selectImageAtIndex:0];
+    check(view.currentAttributes[@"BLImageOriginal"] && view.currentAttributes[@"BLImageDecorative"],@"Original and decorative preference round trip");
+    choose(view.imageMenu,@"Reset Crop & Rotation");
+    photo=view.currentAttributes[NSAttachmentAttributeName];
+    check(photo.attachmentCell.cellSize.height==photo.attachmentCell.cellSize.width && !view.currentAttributes[@"BLImageOriginal"],@"Restore original image");
+    NSView *canvas=[[NSView alloc] initWithFrame:NSMakeRect(0,0,180,230)];
+    NSData *pdf=[canvas dataWithPDFInsideRect:canvas.bounds];
+    [view loadBody:@"" archive:@""];
+    [view insertPDFPage:1 data:pdf replace:NO];
+    [view selectImageAtIndex:0];
+    photo=view.currentAttributes[NSAttachmentAttributeName];
+    check([photo.fileWrapper.preferredFilename.pathExtension isEqual:@"pdf"] &&
+        [view.currentAttributes[@"BLPDFPage"] isEqual:@"1"],@"Insert vector PDF with source page metadata");
+    [view loadBody:@"" archive:@""];
+    check([view insertEquation:pdf source:@"x^2"],@"Insert equation");
+    [view selectImageAtIndex:0];
+    choose(view.imageMenu,@"Center on Own Line");
+    check([view.currentAttributes[NSParagraphStyleAttributeName] alignment]==NSTextAlignmentCenter,@"Display math alignment");
+    [view loadBody:@"" archive:@""];
+}

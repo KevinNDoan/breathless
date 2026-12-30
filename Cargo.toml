@@ -1,0 +1,12 @@
+[package]
+name = "breathless"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+
+[dependencies]
+chrono = { version = "0.4.39", default-features = false, features = ["clock", "serde", "std"] }
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+unicode-normalization = "0.1"

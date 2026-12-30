@@ -1,0 +1,28 @@
+@property BOOL quietWriting,peekTools,showCommentsAfterFocus,zoomingAtMouse;
+@property (strong) id edgeMonitor;
+@property (strong) NSMapTable<NSWindow *,NSView *> *privacyMasks;
+@property (strong) NSMutableDictionary *visitNames;
+@property (strong) NSMutableArray *recentOperations;
+@property (strong) AVSpeechSynthesizer *reader;
+@property (strong) AVSpeechUtterance *utterance;
+@property (strong) NSArray<NSValue *> *sentences;
+@property (weak) NSTextView *readView;
+@property (copy) NSString *readText;
+@property NSUInteger sentenceIndex;
+@property (strong) NSValue *spokenRange;
+@property (strong) NSNumber *lastSidebarState;
+
+@property (strong) NSTimer *writingClock,*lensTimer;
+@property (strong) NSDate *sessionStart,*sessionEnd;
+@property (strong) NSMutableSet *revisited,*sessionLocations;
+@property (copy) NSString *lastLocation,*sessionScope,*sessionPrevious,*lastAnnouncement;
+@property (weak) NSTextView *sessionView;
+@property NSInteger sessionAdded,sessionRemoved;
+@property BOOL onBreak,hideProgress,followLens,saveWasPending;
+@property (strong) NSPanel *readingLens,*proofPanel;
+@property (strong) id lensMonitor,proofMonitor;
+@property (strong) NSSound *feedbackSound;
+@property (strong) NSTextView *proofText;
+@property (strong) NSDictionary *proofLocations;
+@property (strong) NSTextField *sessionHint;
+@property (strong) NSTimer *hintTimer;
